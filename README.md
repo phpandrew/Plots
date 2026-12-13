@@ -40,7 +40,8 @@ A lightweight Stardock Fences–style organizer. Single `Plots.exe`, no installe
 - **Scrolling:** plots with more icons than fit scroll with the mouse wheel, or can grow to fit instead.
 - **Live folders:** a plot can show the contents of any folder, with thumbnails, sorting, its own icon size, optional icon tinting and the normal Explorer right-click menu.
 - **Fade until hover:** plots, and optionally the desktop icons, rest faded into the wallpaper and come into focus when the mouse is over them.
-- **Peek:** a shortcut you choose (Ctrl+Alt+P by default) shows every plot above your windows over a dimmed screen. Double-click an icon to open it. Press the shortcut again, or Esc, to hide them.
+- **Peek:** a shortcut you choose (Ctrl+Alt+P by default) shows every plot above your windows over a dimmed screen. Double-click an icon to open it, or just start typing to search every plot and press Enter to open the first match. Press the shortcut again, or Esc, to hide them.
+- **Sort a plot:** keep a plot's icons sorted by name, type, date or size as files come and go, or leave them where you drag them (right-click its title bar, or in Settings).
 - **Backup and restore:** export your whole layout to a `.plots` file, import it on another PC, and keep daily, weekly or monthly backups in a folder you pick.
 - **Move and resize anytime:** drag a plot by its title bar or edges, with snap to grid and fine control near screen edges. There's also a full edit mode.
 - **Multi-monitor:** every plot remembers its monitor and follows each monitor's DPI scale.
@@ -53,7 +54,7 @@ A lightweight Stardock Fences–style organizer. Single `Plots.exe`, no installe
 - **Seasonal themes:** Halloween, Christmas, Valentine's Day, St. Patrick's Day, Easter, Lunar New Year, Canada Day, the 4th of July, both Thanksgivings, New Year and the four seasons. Each recolours the plots and adds small drawn decorations. Pick which holidays show automatically, always use one, or keep your colours and add only the decorations.
 - **Background images:** give any plot a picture behind its icons, filled, fitted, stretched or tiled, with its own opacity.
 - **Lock a plot** so it can't be moved, resized, merged or split by accident (right-click its title bar, or in Settings).
-- **Small and portable:** one `Plots.exe`, no installer, no runtime. Every release is security-scanned before it's published.
+- **Small and portable:** one `Plots.exe`, no installer, no runtime. If you run it from the desktop or Downloads, it offers once to move itself to its own folder and add a Start menu shortcut. Every release is security-scanned before it's published.
 
 ## Seasonal themes
 
@@ -79,6 +80,7 @@ Download `Plots.exe` from the [latest release](https://github.com/phpandrew/Plot
 1. **Quit Fences first.** Both apps move the same desktop icons and will fight each other.
 2. Double-click `Plots.exe`. The Plots icon appears in the tray.
 3. First run opens **edit mode** with one plot.
+4. If `Plots.exe` is on your desktop or in Downloads, Plots offers to move itself to `%LOCALAPPDATA%\Programs\Plots` and add a Start menu shortcut. Say yes: it keeps the program out of folders where other files land. You can also do it later under **Settings › General › Program location**.
 
 ## Edit mode
 Open it from the tray menu (**Edit plots**), from a plot's right-click menu, or with **Edit layout** in Settings.
@@ -108,7 +110,7 @@ Each plot remembers the monitor it's on, by device name, and its position on tha
 - Plots turns off Explorer's *Auto arrange icons* and *Align icons to grid*. You can turn this off in Settings, but plots may then look misaligned.
 
 ## Uninstalling
-Turn off **Start with Windows** in Settings › General, choose **Exit Plots** from the tray icon, then delete `Plots.exe` and `%APPDATA%\Plots`. Your icons stay on the desktop.
+Turn off **Start with Windows** in Settings › General, choose **Exit Plots** from the tray icon, then delete `Plots.exe` and `%APPDATA%\Plots`. If Plots moved itself to its own folder, delete `%LOCALAPPDATA%\Programs\Plots` and the **Plots** shortcut in the Start menu instead. Your icons stay on the desktop.
 
 ## Building
 **Version:** the `VERSION` file holds the version (e.g. `0.2.2`). Bump it when you want a new number. If you push without bumping, CI uses the next free patch number (`0.2.3`, …), so builds never collide.
@@ -132,6 +134,9 @@ Every push to `main` is scanned with **govulncheck** and **CodeQL** before it's 
 - **Dependabot** (`.github/dependabot.yml`) opens grouped pull requests every Monday for Go modules and GitHub Actions.
 - **Signed updates:** each release's update is signed with an Ed25519 key held only as a GitHub secret. Plots checks the signature, the file's SHA-256 and that the version is newer before installing, so a tampered download, a file dropped next to `Plots.exe` or an old release can't be installed. Release notes list the SHA-256 of `Plots.exe`. Details: [docs/UPDATE-SIGNING.md](docs/UPDATE-SIGNING.md).
 - **Imported layouts** can't point the downloads mover at another folder or open network folders; Plots lists a file's live folders before you import it.
+- **Layout files are checked.** A config or imported `.plots` file is cleaned up before use: sizes, counts and every setting are brought into range, so a damaged or hostile file can't crash Plots, make it use huge amounts of memory, or register a bare key as a global shortcut.
+- **DLL search hardening.** Plots removes its own folder and the current folder from Windows' DLL search for the whole process, so a DLL dropped beside `Plots.exe` (for example by a download) isn't loaded.
+- **Pinned build steps.** GitHub Actions used in the workflows are pinned to exact commits; Dependabot keeps them current.
 - Builds always use the newest Go 1.26 patch release, so standard-library security fixes are picked up automatically.
 
 ## Privacy
@@ -166,6 +171,9 @@ Plots sends nothing about you or your PC anywhere. Its only network use is check
 | `backup.go`, `backup_windows.go` | Export / import of `.plots` layouts, scheduled backups |
 | `peek_windows.go`, `peekview_windows.go` | The Peek shortcut and the plots it shows above your windows |
 | `seasons.go`, `seasons_windows.go`, `ornaments.go` | Seasonal themes: dates, colours and the drawn decorations |
+| `dllsafe_windows.go` | Takes the program's folder out of Windows' DLL search |
+| `install_windows.go` | Moving Plots to its own folder, Start menu shortcut |
+| `sort_windows.go` | Keeps sorted plots in order (the ordering itself is in `plotmodel.go`) |
 | `memory.go`, `memory_windows.go` | Keeping RAM low: garbage-collection tuning, memory-mapped system fonts, a memory line in the log |
 | `bgimage.go` | Plot background images: loading, caching and layout |
 | `iconfade_windows.go` | Fades the desktop icons with the plots |

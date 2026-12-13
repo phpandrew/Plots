@@ -352,7 +352,7 @@ func (a *App) drawFolder(img *image.RGBA, p *Plot, v *PlotView) {
 		cells = append(cells, FolderCell{
 			Icon: a.tinted(p, e, px), Name: e.Name,
 			X: v.Grid.X - v.Rect.L + col*sx, Y: v.Grid.Y - v.Rect.T + row*sy, W: sx, H: sy,
-			Selected: e.Path == fs.sel, Ink: ink,
+			Selected: e.Path == fs.sel || (peekFilter != "" && e.Path == peekSel), Dim: peekDim(e.Name), Ink: ink,
 		})
 	}
 	DrawFolderCells(img, cells, px, v.Scale)

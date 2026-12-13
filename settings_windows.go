@@ -59,6 +59,7 @@ type Settings struct {
 	inbox, rollToggle, tabsEdit, folderEdit, folderClear, sortCombo  HWND
 	iconCombo, deleteBtn, lockToggle                                 HWND
 	bgEdit, bgClear, bgFitCombo, bgBar, bgLabel                      HWND
+	plotSortCombo                                                    HWND
 
 	// seasonal themes page
 	seasonCombo, seasonStatus, seasonDecor HWND
@@ -171,6 +172,8 @@ const (
 	idBgBrowse
 	idBgClear
 	idBgFit
+	idPlotSort
+	idMoveSelf
 )
 
 const idSeasonBase = 1700 // one toggle per entry in Seasons
@@ -549,6 +552,12 @@ func (s *Settings) buildPlotPage() {
 	l.section(T("Contents"))
 	cy, _ = l.row(T("New desktop items go here"), T("Anything saved or downloaded to the desktop lands in this plot."), 56)
 	s.inbox = l.toggle(cy, idInbox)
+	cy, _ = l.row(T("Sort icons by"), T("Keeps this plot's icons in order as files come and go. Manual leaves them where you drag them."), 260)
+	var sorts []string
+	for _, m := range SortModes {
+		sorts = append(sorts, T(m.Label))
+	}
+	s.plotSortCombo = l.combo(cy, 260, idPlotSort, sorts...)
 	cy, _ = l.row(T("Tabs"), T("Separate names with commas, e.g. Orders, Designs. Drag a plot onto another's title bar to merge them."), 280)
 	s.tabsEdit = l.edit(cy, ctlR-280, 280, idTabs, 0)
 	cy, _ = l.row(T("Live folder"), T("Show a folder's live contents instead of desktop icons."), -1)
@@ -797,6 +806,12 @@ func (s *Settings) buildGeneralPage() {
 	s.flags = l.toggle(cy, idFlags)
 	cy, _ = l.row(T("Desktop check rate"), T("How quickly new, deleted and moved icons are picked up."), 280)
 	s.pollBar, s.pollLabel = l.slider(cy, 1, 5, idPoll)
+	if exe, _ := exeHome(); exe != "" && installDir() != "" && !samePath(filepath.Dir(exe), installDir()) {
+		cy, d := l.row(T("Program location"), filepath.Dir(exe), 240)
+		s.onCard[d] = true
+		call(pSetWindowLongPtrW, d, ^uintptr(15) /*GWL_STYLE*/, WS_CHILD|SS_LEFT|0x80|0x4000 /*SS_PATHELLIPSIS*/)
+		l.button(T("Move to its own folder…"), cy, ctlR-240, 240, idMoveSelf)
+	}
 	cy, _ = l.row(T("Refresh the desktop"), T("Re-read every icon now."), 120)
 	l.button(T("Refresh"), cy, ctlR-120, 120, idRefresh)
 	s.status = l.text("", cardL, l.y+4, cardW, 36, true)
@@ -1330,6 +1345,12 @@ func (s *Settings) loadPlot() {
 	sendMessage(s.bgBar, TBM_SETPOS, 1, uintptr(p.BgAlpha()))
 	setWindowText(s.bgLabel, fmt.Sprintf("%d%%", p.BgAlpha()))
 	enable(p.Background != "", s.bgClear, s.bgFitCombo, s.bgBar)
+	for i, m := range SortModes {
+		if m.Key == p.SortBy {
+			sendMessage(s.plotSortCombo, 0x14E, uintptr(i), 0)
+		}
+	}
+	enable(p.Folder == "", s.plotSortCombo)
 	sortIdx := map[string]int{"": 0, "name": 0, "date": 1, "type": 2, "size": 3}[p.FolderSort]
 	sendMessage(s.sortCombo, 0x14E, uintptr(sortIdx), 0)
 	iconIdx := 0
@@ -1823,6 +1844,15 @@ func (s *Settings) command(id int, code uint32) {
 			a.tick()
 			s.loadPlot()
 			call(pInvalidateRect, s.list, 0, 1)
+		}
+	case idMoveSelf:
+		_, busy := exeHome()
+		a.offerMove(s.hwnd, busy)
+	case idPlotSort:
+		if code == 1 && p != nil {
+			if i := int(sendMessage(s.plotSortCombo, 0x147, 0, 0)); i >= 0 && i < len(SortModes) {
+				a.setSort(p, SortModes[i].Key)
+			}
 		}
 	case idFolderSort:
 		if code == 1 && p != nil {

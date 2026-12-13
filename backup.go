@@ -20,7 +20,10 @@ type exportFile struct {
 	Config   *Config `json:"config"`
 }
 
-const exportKind = "plots-layout"
+const (
+	exportKind     = "plots-layout"
+	maxImportBytes = 16 << 20
+)
 
 // ExportConfig serialises cfg for an export or backup. Machine-local state
 // (seen-items list, update and backup timestamps) is left out.
@@ -36,6 +39,9 @@ func ExportConfig(cfg *Config, now time.Time) ([]byte, error) {
 // ParseExport reads an export file (or a plain config.json) and returns the
 // configuration in it, checked and normalised.
 func ParseExport(b []byte) (*Config, error) {
+	if len(b) > maxImportBytes {
+		return nil, errors.New(T("this isn't a Plots layout file"))
+	}
 	var f exportFile
 	if err := json.Unmarshal(b, &f); err != nil {
 		return nil, errors.New(T("this isn't a Plots layout file"))
@@ -54,32 +60,7 @@ func ParseExport(b []byte) (*Config, error) {
 			return nil, errors.New(T("this isn't a Plots layout file"))
 		}
 	}
-	seen := map[string]bool{}
-	out := cfg.Plots[:0]
-	for _, p := range cfg.Plots {
-		if p == nil {
-			continue
-		}
-		p.Norm()
-		if p.ID == "" || seen[p.ID] {
-			p.ID = NewID()
-		}
-		seen[p.ID] = true
-		if p.Opacity < 0 || p.Opacity > 100 {
-			p.Opacity = 60
-		}
-		if p.W < 40 || p.H < 30 {
-			p.W, p.H = 400, 240
-		}
-		out = append(out, p)
-	}
-	cfg.Plots = out
-	if cfg.PollMs < 100 || cfg.PollMs > 500 {
-		cfg.PollMs = 300
-	}
-	if cfg.TitleSize <= 0 {
-		cfg.TitleSize = 11
-	}
+	cfg.Sanitize()
 	return cfg, nil
 }
 
@@ -97,6 +78,7 @@ func ApplyImport(cur, imp *Config) {
 	// to this PC, and an imported file shouldn't be able to point the
 	// downloads mover at some other folder
 	cur.MoveDownloads, cur.DownloadsDir, cur.StartWithWindows = keep.MoveDownloads, keep.DownloadsDir, keep.StartWithWindows
+	cur.MoveAsked = keep.MoveAsked
 	cur.Hidden = false
 	if cur.Plot(cur.InboxPlot) == nil {
 		cur.InboxPlot = ""

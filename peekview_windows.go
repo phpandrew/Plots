@@ -29,12 +29,78 @@ var (
 	peekBackdrop []HWND
 	peekWins     []*peekWin
 	peekSel      string
+	peekBar      HWND   // the search box
+	peekQuery    []rune // what's been typed
+	peekFilter   string // lower-case query while a Peek plot is being drawn ("" otherwise)
 	peekLastPath string
 	peekLastTime time.Time
 	displayNames = map[string]string{}
 
 	IID_IShellItem = windows.GUID{0x43826D1E, 0xE718, 0x42EE, [8]byte{0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE}}
 )
+
+// peekDim reports whether an item should be drawn faint: a search is on and
+// its name doesn't match.
+func peekDim(name string) bool {
+	return peekFilter != "" && !strings.Contains(strings.ToLower(name), peekFilter)
+}
+
+// peekMatches lists the items matching the search, in plot order.
+func (a *App) peekMatches() []folderEntry {
+	q := strings.ToLower(strings.TrimSpace(string(peekQuery)))
+	if q == "" {
+		return nil
+	}
+	var out []folderEntry
+	for _, w := range peekWins {
+		p, v := a.cfg.Plot(w.plotID), a.eng.View(w.plotID)
+		if p == nil || v == nil || v.Collapsed {
+			continue
+		}
+		es := w.entries
+		if p.Folder != "" {
+			es = a.folderEntries(p)
+		}
+		for _, e := range es {
+			if strings.Contains(strings.ToLower(e.Name), q) {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+// peekSearchChanged redraws Peek for the current search text.
+func (a *App) peekSearchChanged() {
+	ms := a.peekMatches()
+	peekSel = ""
+	if len(ms) > 0 {
+		peekSel = ms[0].Path
+	}
+	for _, w := range peekWins {
+		a.renderPeek(w)
+	}
+	a.renderPeekBar(len(ms))
+}
+
+func (a *App) renderPeekBar(found int) {
+	if peekBar == 0 {
+		return
+	}
+	r := windowRect(peekBar)
+	scale := float64(r.H()) / 44
+	text, hint, note := string(peekQuery)+"|", false, ""
+	switch {
+	case len(peekQuery) == 0:
+		text, hint = T("Type to search your plots"), true
+	case found == 0:
+		note = T("Nothing found")
+	default:
+		note = Tf("%d found · Enter opens the first", found)
+	}
+	pos := Point{r.L, r.T}
+	pushLayered(peekBar, RenderSearchBar(r.W(), r.H(), scale, text, hint, note), &pos)
+}
 
 func (a *App) peekOpen() bool { return len(peekWins) > 0 || len(peekBackdrop) > 0 }
 
@@ -74,6 +140,16 @@ func (a *App) openPeek() {
 		a.renderPeek(pw)
 		call(pSetWindowPos, h, ^uintptr(0), 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
 	}
+	// the search box, at the top of the monitor the mouse is on
+	if len(peekWins) > 0 {
+		m := monitorAt(a.mons, cursorPos())
+		s := max(1, m.Scale)
+		bw, bh := int(460*s), int(44*s)
+		peekBar = createWindow(WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE, "PlotsPeek", "Plots", WS_POPUP,
+			m.Rect.L+(m.Rect.W()-bw)/2, m.Rect.T+int(28*s), bw, bh, 0, 0)
+		a.renderPeekBar(0)
+		call(pSetWindowPos, peekBar, ^uintptr(0), 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
+	}
 	if len(peekBackdrop) > 0 {
 		// keyboard focus for Esc; losing it to another app closes the peek
 		call(pSetForegroundWindow, peekBackdrop[0])
@@ -84,6 +160,11 @@ func (a *App) openPeek() {
 func (a *App) closePeek() {
 	wins, bds := peekWins, peekBackdrop
 	peekWins, peekBackdrop = nil, nil
+	if peekBar != 0 {
+		call(pDestroyWindow, peekBar)
+		peekBar = 0
+	}
+	peekQuery = nil
 	for _, w := range wins {
 		call(pDestroyWindow, w.hwnd)
 	}
@@ -126,6 +207,8 @@ func (a *App) renderPeek(w *peekWin) {
 	o.Grip = false
 	o.Opacity = max(o.Opacity, 88) // readable over busy windows
 	img := RenderPlot(o)
+	peekFilter = strings.ToLower(strings.TrimSpace(string(peekQuery)))
+	defer func() { peekFilter = "" }()
 	if p.Folder != "" {
 		a.drawFolder(img, p, v)
 	} else if !v.Collapsed {
@@ -140,7 +223,7 @@ func (a *App) renderPeek(w *peekWin) {
 			}
 			cells = append(cells, FolderCell{Icon: icon, Name: e.Name,
 				X: v.Grid.X - v.Rect.L + col*v.Cell.X, Y: v.Grid.Y - v.Rect.T + row*v.Cell.Y, W: v.Cell.X, H: v.Cell.Y,
-				Selected: e.Path == peekSel})
+				Selected: e.Path == peekSel, Dim: peekDim(e.Name)})
 		}
 		DrawFolderCells(img, cells, px, v.Scale)
 	}
@@ -184,10 +267,32 @@ func (a *App) peekHit(w *peekWin, pt Point) *folderEntry {
 func (a *App) peekWndProc(h HWND, msg uint32, wp, lp uintptr) uintptr {
 	switch msg {
 	case WM_KEYDOWN:
-		if wp == 0x1B { // Esc
-			a.closePeek()
+		if wp == 0x1B { // Esc: clear the search first, then close
+			if len(peekQuery) > 0 {
+				peekQuery = nil
+				a.peekSearchChanged()
+			} else {
+				a.closePeek()
+			}
 			return 0
 		}
+	case 0x0102: // WM_CHAR: type to search
+		switch r := rune(wp); {
+		case r == 0x0D: // Enter opens the first match (or the selected icon)
+			if path := peekSel; path != "" {
+				a.closePeek()
+				openURL(path)
+			}
+		case r == 0x08:
+			if n := len(peekQuery); n > 0 {
+				peekQuery = peekQuery[:n-1]
+				a.peekSearchChanged()
+			}
+		case r >= 0x20 && r != 0x7F && (r < 0xD800 || r > 0xDFFF) && len(peekQuery) < 64:
+			peekQuery = append(peekQuery, r)
+			a.peekSearchChanged()
+		}
+		return 0
 	case 0x001C: // WM_ACTIVATEAPP: another app took over
 		if wp == 0 && a.peekOpen() {
 			postMessage(a.main, msgClosePeek, 0, 0)
@@ -195,6 +300,9 @@ func (a *App) peekWndProc(h HWND, msg uint32, wp, lp uintptr) uintptr {
 	case WM_LBUTTONDOWN, WM_RBUTTONUP:
 		w := peekWinFor(h)
 		pt := cursorPos()
+		if h == peekBar {
+			return 0
+		}
 		if w == nil {
 			if msg == WM_LBUTTONDOWN {
 				a.closePeek() // clicked the dimmed area
@@ -243,7 +351,7 @@ func (a *App) peekWndProc(h HWND, msg uint32, wp, lp uintptr) uintptr {
 		a.refreshPeek()
 		return 0
 	case 0x0021: // WM_MOUSEACTIVATE: plots don't take focus from the backdrop
-		if peekWinFor(h) != nil {
+		if peekWinFor(h) != nil || h == peekBar {
 			return 3 // MA_NOACTIVATE
 		}
 	}

@@ -35,6 +35,7 @@ type Plot struct {
 	FolderSort string   `json:"folderSort,omitempty"` // "name" (default), "date", "type", "size"
 	IconSize   int      `json:"iconSize,omitempty"`   // live folder icon size in px at 100% (0 = same as the desktop)
 	Locked     bool     `json:"locked,omitempty"`     // can't be moved, resized, merged or split
+	SortBy     string   `json:"sortBy,omitempty"`     // keep icons sorted: SortManual (""), SortName, SortDate, SortType, SortSize
 	TitleColor string   `json:"titleColor,omitempty"` // "" = Appearance setting, "auto" = best contrast, or #RRGGBB
 	Background string   `json:"background,omitempty"` // image file shown behind the icons
 	BgFit      string   `json:"bgFit,omitempty"`      // BgFill (""), BgFit, BgStretch, BgTile
@@ -92,6 +93,7 @@ type Config struct {
 	SeasonsOff         []string `json:"seasonsOff"`      // themes Automatic skips
 	SeasonsInit        bool     `json:"seasonsInit"`     // SeasonsOff has been given its defaults
 	SeasonDecorOnly    bool     `json:"seasonDecorOnly"` // keep plot colours, only add decorations
+	MoveAsked          bool     `json:"moveAsked"`       // already offered to move Plots.exe to its own folder
 }
 
 const (
@@ -188,34 +190,145 @@ func LoadConfig(path string) (*Config, error) {
 		os.WriteFile(path+".broken", b, 0o644)
 		return DefaultConfig(), err
 	}
-	if cfg.PollMs < 100 || cfg.PollMs > 500 {
-		cfg.PollMs = 300
+	cfg.Sanitize()
+	return cfg, nil
+}
+
+// Limits on what a config or imported layout may hold. A hand-edited or
+// hostile file can't make Plots allocate absurd amounts of memory, crash
+// on start-up, or grab a plain key as a global shortcut.
+const (
+	maxPlots, maxTabs, maxItems, maxRules = 200, 32, 5000, 500
+	maxKnown                              = 50000
+	maxPlotSide                           = 16384 // px; bigger than any monitor
+	maxText, maxPathLen                   = 200, 1024
+)
+
+func clampInt(v, lo, hi, def int) int {
+	if v < lo || v > hi {
+		return def
 	}
-	if cfg.PeekKey == 0 {
-		cfg.PeekKey, cfg.PeekMods = 'P', 3
+	return v
+}
+
+func clipText(s string, n int) string {
+	if len(s) <= n {
+		return s
 	}
-	if cfg.FadeLevel < 10 || cfg.FadeLevel > 90 {
-		cfg.FadeLevel = 35
+	r := []rune(s)
+	if len(r) > n {
+		r = r[:n]
 	}
-	if cfg.TintColor == "" {
-		cfg.TintColor = "#4FC3F7"
+	return string(r)
+}
+
+func clipList(l []string, n, each int) []string {
+	if len(l) > n {
+		l = l[:n]
 	}
-	if cfg.BackupKeep <= 0 {
-		cfg.BackupKeep = 10
+	for i, s := range l {
+		if len(s) > each {
+			l[i] = clipText(s, each)
+		}
 	}
-	if cfg.TitleSize <= 0 {
-		cfg.TitleSize = 11
-	}
-	for _, p := range cfg.Plots {
+	return l
+}
+
+// Sanitize makes any decoded config safe to use: it drops empty entries,
+// gives every plot a unique ID, and brings every number back into range.
+func (c *Config) Sanitize() {
+	seen := map[string]bool{}
+	plots := c.Plots[:0]
+	for _, p := range c.Plots {
+		if p == nil || len(plots) >= maxPlots {
+			continue
+		}
+		tabs := p.Tabs[:0]
+		for _, t := range p.Tabs {
+			if t == nil || len(tabs) >= maxTabs {
+				continue
+			}
+			t.Name = clipText(t.Name, maxText)
+			t.Items = clipList(t.Items, maxItems, maxPathLen)
+			tabs = append(tabs, t)
+		}
+		p.Tabs = tabs
+		p.Items = clipList(p.Items, maxItems, maxPathLen)
 		p.Norm()
-		if p.ID == "" {
+		if p.ID == "" || len(p.ID) > 64 || seen[p.ID] {
 			p.ID = NewID()
 		}
-		if p.Opacity < 0 || p.Opacity > 100 {
-			p.Opacity = 60
+		seen[p.ID] = true
+		p.Title = clipText(p.Title, maxText)
+		p.Monitor = clipText(p.Monitor, maxText)
+		p.Folder = clipText(p.Folder, maxPathLen)
+		p.Background = clipText(p.Background, maxPathLen)
+		p.Opacity = clampInt(p.Opacity, 0, 100, 60)
+		p.BgOpacity = clampInt(p.BgOpacity, 0, 100, 0)
+		p.IconSize = clampInt(p.IconSize, 0, 256, 0)
+		p.Scroll = clampInt(p.Scroll, 0, 1<<20, 0)
+		switch p.SortBy {
+		case SortManual, SortName, SortDate, SortType, SortSize:
+		default:
+			p.SortBy = SortManual
 		}
+		if p.W < 40 || p.H < 24 || p.W > maxPlotSide || p.H > maxPlotSide {
+			p.W, p.H = 400, 240
+		}
+		p.X, p.Y = clampInt(p.X, -1<<17, 1<<17, 0), clampInt(p.Y, -1<<17, 1<<17, 0)
+		plots = append(plots, p)
 	}
-	return cfg, nil
+	c.Plots = plots
+	rules := c.Rules[:0]
+	for _, r := range c.Rules {
+		if r == nil || len(rules) >= maxRules {
+			continue
+		}
+		r.Pattern, r.Tab = clipText(r.Pattern, maxPathLen), clipText(r.Tab, maxText)
+		rules = append(rules, r)
+	}
+	c.Rules = rules
+	if len(c.Known) > maxKnown {
+		c.Known = c.Known[len(c.Known)-maxKnown:]
+	}
+	if len(c.SeasonsOff) > 64 {
+		c.SeasonsOff = c.SeasonsOff[:64]
+	}
+	if c.Plot(c.InboxPlot) == nil {
+		c.InboxPlot = ""
+	}
+	c.PollMs = clampInt(c.PollMs, 100, 500, 300)
+	c.TitleSize = clampInt(c.TitleSize, 6, 48, 11)
+	c.TitleFont = clipText(c.TitleFont, maxText)
+	c.CornerRadius = clampInt(c.CornerRadius, 0, 64, 8)
+	c.Padding = clampInt(c.Padding, 0, 64, 10)
+	c.IconOffsetX, c.IconOffsetY = clampInt(c.IconOffsetX, -500, 500, 0), clampInt(c.IconOffsetY, -500, 500, 0)
+	c.UniformOpacity = clampInt(c.UniformOpacity, 0, 100, 60)
+	c.HeaderStyle = clampInt(c.HeaderStyle, HeaderShade, HeaderNone, HeaderShade)
+	c.TintMode = clampInt(c.TintMode, TintOff, TintCustom, TintOff)
+	c.TintStrength = clampInt(c.TintStrength, 0, 100, 60)
+	c.FadeLevel = clampInt(c.FadeLevel, 10, 90, 35)
+	c.BackupKeep = clampInt(c.BackupKeep, 1, 365, 10)
+	c.DownloadsDir, c.BackupDir = clipText(c.DownloadsDir, maxPathLen), clipText(c.BackupDir, maxPathLen)
+	if c.TintColor == "" {
+		c.TintColor = "#4FC3F7"
+	}
+	switch c.PanelMode {
+	case "", "slwa", "plain", "ulw":
+	default:
+		c.PanelMode = ""
+	}
+	switch c.BackupEvery {
+	case "", "daily", "weekly", "monthly":
+	default:
+		c.BackupEvery = ""
+	}
+	// a global shortcut needs Ctrl, Alt or Win: a bare (or Shift-only) key
+	// would swallow that key in every program
+	c.PeekMods &= 15
+	if c.PeekKey <= 0 || c.PeekKey > 255 || c.PeekMods&(1|2|8) == 0 {
+		c.PeekKey, c.PeekMods = 'P', 3
+	}
 }
 
 func SaveConfig(path string, cfg *Config) error {

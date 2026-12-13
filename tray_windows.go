@@ -95,6 +95,7 @@ const (
 	cmdLock
 	cmdOpacityBase = 200
 	cmdModeBase    = 400
+	cmdSortBase    = 420 // + index into SortModes
 )
 
 func (a *App) trayMenu() {
@@ -137,6 +138,13 @@ func (a *App) plotMenu(id string, at Point) {
 	m.item(cmdRoll, T("Roll up"), p.Collapsed, false)
 	m.item(cmdTabs, T("Tabs…"), false, false)
 	m.item(cmdLock, T("Lock plot"), p.Locked, false)
+	if p.Folder == "" {
+		sm := newMenu()
+		for i, mode := range SortModes {
+			sm.item(cmdSortBase+i, T(mode.Label), p.SortBy == mode.Key, false)
+		}
+		m.sub(T("Sort icons by"), sm)
+	}
 	m.sep()
 	m.item(cmdEdit, T("Edit plots"), a.editing, false)
 	m.item(cmdNewPlot, T("New plot"), false, false)
@@ -203,6 +211,11 @@ func (a *App) runCmd(cmd int, plotID string) {
 		}
 	case cmd == cmdDelete && p != nil:
 		a.deletePlot(p.ID, a.main)
+	case cmd >= cmdSortBase && cmd < cmdSortBase+len(SortModes) && p != nil:
+		a.setSort(p, SortModes[cmd-cmdSortBase].Key)
+		if a.settings != nil {
+			a.settings.loadPlot()
+		}
 	case cmd >= cmdModeBase && cmd <= cmdModeBase+3:
 		a.cfg.PanelMode = []string{"", "slwa", "plain", "ulw"}[cmd-cmdModeBase]
 		a.markDirty()

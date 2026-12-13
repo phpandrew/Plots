@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -266,4 +267,143 @@ func (p *Plot) MoveTab(from, to int) bool {
 	p.Tabs = append(p.Tabs[:to], append([]*Tab{t}, p.Tabs[to:]...)...)
 	p.ActiveTab = to
 	return true
+}
+
+// ------------------------------------------------------------------ keeping a plot sorted
+
+// How a plot's icons are ordered. SortManual is wherever you drag them.
+const (
+	SortManual = ""
+	SortName   = "name"
+	SortDate   = "date" // newest first
+	SortType   = "type"
+	SortSize   = "size" // largest first
+)
+
+var SortModes = []struct{ Key, Label string }{
+	{SortManual, N("Manual (drag to arrange)")},
+	{SortName, N("Name")},
+	{SortDate, N("Date modified (newest first)")},
+	{SortType, N("Type")},
+	{SortSize, N("Size (largest first)")},
+}
+
+// ItemInfo is what sorting needs to know about a desktop item.
+type ItemInfo struct {
+	Dir  bool
+	Mod  int64 // unix nanoseconds
+	Size int64
+}
+
+// naturalLess compares names the way Explorer does: case-insensitively, and
+// with runs of digits compared as numbers ("file2" before "file10").
+func naturalLess(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		if isDigit(a[i]) && isDigit(b[j]) {
+			si, sj := i, j
+			for i < len(a) && isDigit(a[i]) {
+				i++
+			}
+			for j < len(b) && isDigit(b[j]) {
+				j++
+			}
+			na, nb := strings.TrimLeft(a[si:i], "0"), strings.TrimLeft(b[sj:j], "0")
+			if len(na) != len(nb) {
+				return len(na) < len(nb)
+			}
+			if na != nb {
+				return na < nb
+			}
+			continue
+		}
+		if a[i] != b[j] {
+			return a[i] < b[j]
+		}
+		i++
+		j++
+	}
+	return len(a)-i < len(b)-j
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+func baseName(path string) string {
+	return path[strings.LastIndexAny(path, `\/`)+1:]
+}
+
+func extOf(name string) string {
+	if i := strings.LastIndexByte(name, '.'); i > 0 {
+		return strings.ToLower(name[i:])
+	}
+	return ""
+}
+
+// SortItems returns items in the order `by` asks for (a new slice; the
+// input is untouched). Folders come first except when sorting by date.
+// Ties fall back to the name, so the order never flickers.
+func SortItems(items []string, by string, info func(string) ItemInfo) []string {
+	out := append([]string(nil), items...)
+	if by == SortManual {
+		return out
+	}
+	inf := make(map[string]ItemInfo, len(out))
+	for _, it := range out {
+		inf[it] = info(it)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		ia, ib := inf[a], inf[b]
+		na, nb := baseName(a), baseName(b)
+		switch by {
+		case SortDate:
+			if ia.Mod != ib.Mod {
+				return ia.Mod > ib.Mod
+			}
+		case SortSize:
+			if ia.Dir != ib.Dir {
+				return ia.Dir
+			}
+			if !ia.Dir && ia.Size != ib.Size {
+				return ia.Size > ib.Size
+			}
+		case SortType:
+			if ia.Dir != ib.Dir {
+				return ia.Dir
+			}
+			if ea, eb := extOf(na), extOf(nb); !ia.Dir && ea != eb {
+				return ea < eb
+			}
+		default: // name
+			if ia.Dir != ib.Dir {
+				return ia.Dir
+			}
+		}
+		if na != nb {
+			return naturalLess(na, nb)
+		}
+		return a < b
+	})
+	return out
+}
+
+// SortPlot puts every tab of p in its sort order. It reports whether
+// anything moved.
+func SortPlot(p *Plot, info func(string) ItemInfo) bool {
+	if p.SortBy == SortManual || p.Folder != "" {
+		return false
+	}
+	changed := false
+	for _, t := range p.Tabs {
+		sorted := SortItems(t.Items, p.SortBy, info)
+		for i := range sorted {
+			if sorted[i] != t.Items[i] {
+				changed = true
+				break
+			}
+		}
+		t.Items = sorted
+	}
+	return changed
 }

@@ -86,7 +86,7 @@ func latestRelease() (*Release, error) {
 		return nil, errors.New(Tf("GitHub answered %s", resp.Status))
 	}
 	var r Release
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&r); err != nil {
 		return nil, err
 	}
 	return &r, nil

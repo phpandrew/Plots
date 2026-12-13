@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"log"
 	"math"
 	"os"
@@ -97,22 +98,70 @@ var app *App
 func init() { runtime.LockOSThread() }
 
 func main() {
+	hardenDllSearch()
 	call(pSetProcessDpiAwarenessCtx, ^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4)
 
-	child, afterUpdate := false, false
+	child, afterUpdate, movedFrom := false, false, ""
 	for _, a := range os.Args[1:] {
-		switch a {
-		case childFlag:
+		switch {
+		case a == childFlag:
 			child = true
-		case "--after-update":
+		case a == "--after-update":
 			afterUpdate = true
+		case strings.HasPrefix(a, movedFromFlag):
+			// just moved to its own folder: wait for the old copy to exit, like after an update
+			movedFrom, afterUpdate = strings.TrimPrefix(a, movedFromFlag), true
 		}
 	}
 	if !child {
+		if movedFrom != "" {
+			go removeOldCopy(movedFrom)
+		}
 		supervise(afterUpdate)
 		return
 	}
 	runApp(afterUpdate)
+}
+
+var logFile *os.File
+
+const maxLogBytes = 8 << 20
+
+// openLog starts plots.log (emptying it when fresh is set).
+func openLog(fresh bool) {
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if fresh {
+		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	}
+	f, err := os.OpenFile(filepath.Join(plotsDir(), "plots.log"), flags, 0o644)
+	if err != nil {
+		return
+	}
+	log.SetOutput(f)
+	if logFile != nil {
+		logFile.Close()
+	}
+	logFile = f
+}
+
+// capLog keeps the log from growing without limit when Plots runs for
+// months: past 8 MB the log becomes plots.prev.log and a new one starts.
+func capLog() {
+	if logFile == nil {
+		return
+	}
+	st, err := logFile.Stat()
+	if err != nil || st.Size() < maxLogBytes {
+		return
+	}
+	dir := plotsDir()
+	log.SetOutput(io.Discard)
+	logFile.Close()
+	logFile = nil
+	os.Remove(filepath.Join(dir, "plots.prev.log"))
+	os.Rename(filepath.Join(dir, "plots.log"), filepath.Join(dir, "plots.prev.log"))
+	openLog(true)
+	log.Printf("Plots %s: log restarted after reaching %d MB", version, maxLogBytes>>20)
 }
 
 // runApp is the app itself (the --child process).
@@ -141,9 +190,7 @@ func runApp(afterUpdate bool) {
 	dir := plotsDir()
 	// keep the previous run's log: after a crash it shows what happened last
 	os.Rename(filepath.Join(dir, "plots.log"), filepath.Join(dir, "plots.prev.log"))
-	if f, err := os.OpenFile(filepath.Join(dir, "plots.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); err == nil {
-		log.SetOutput(f)
-	}
+	openLog(true)
 	log.Printf("Plots %s starting", version)
 	tuneMemory()
 	cfgPath := filepath.Join(dir, "config.json")
@@ -576,9 +623,13 @@ func (a *App) tick() {
 	}
 	if a.ticks == 100 || a.ticks%600 == 0 {
 		logMemory(a.ticks == 100)
+		capLog()
 	}
 	if a.ticks == 25 || a.ticks%600 == 0 {
 		a.maybeAutoCheck()
+	}
+	if a.ticks == 40 && !a.editing {
+		a.maybeOfferMove()
 	}
 	if a.cfg.MoveDownloads && a.ticks%5 == 0 {
 		a.dl.Scan()
@@ -641,6 +692,11 @@ func (a *App) tick() {
 			log.Println(err)
 		}
 		log.Printf("moved %d icons (e.g. %v)", len(moves), moves[0])
+	}
+	if a.sortPlots() {
+		// icons take their sorted places on the next tick
+		a.eng.Relayout()
+		a.markDirty()
 	}
 	a.updatePanels()
 	a.syncOverlays()
@@ -825,7 +881,12 @@ func (a *App) checkUpdate() {
 	if seen == refusedUpdate {
 		return
 	}
-	sig, err := os.ReadFile(sigPath)
+	var sig []byte
+	if sst, serr := os.Stat(sigPath); serr != nil || sst.Size() > 4096 {
+		err = errors.New("no usable signature")
+	} else {
+		sig, err = os.ReadFile(sigPath)
+	}
 	if err != nil {
 		err = errors.New(T("the update isn't signed by Plots, so it wasn't installed"))
 	} else {

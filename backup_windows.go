@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -135,7 +136,14 @@ func (a *App) importLayout(owner HWND) {
 }
 
 func (a *App) importFrom(owner HWND, path string) {
-	b, err := os.ReadFile(path)
+	var b []byte
+	st, err := os.Stat(path)
+	if err == nil && st.Size() > maxImportBytes {
+		err = errors.New(T("this isn't a Plots layout file"))
+	}
+	if err == nil {
+		b, err = os.ReadFile(path)
+	}
 	if err != nil {
 		messageBox(owner, T("Couldn't read the file:")+"\n\n"+err.Error(), "Plots", MB_OK|MB_ICONWARNING)
 		return

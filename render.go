@@ -675,6 +675,7 @@ type FolderCell struct {
 	X, Y     int // cell top-left
 	W, H     int // cell size
 	Selected bool
+	Dim      bool        // drawn faint (doesn't match the Peek search)
 	Ink      color.NRGBA // label colour (zero = white)
 }
 
@@ -692,13 +693,25 @@ func DrawFolderCells(img *image.RGBA, cells []FolderCell, iconPx int, scale floa
 		if c.Icon != nil {
 			b := c.Icon.Bounds()
 			dst := image.Rect(ix, iy, ix+iconPx, iy+iconPx)
-			if b.Dx() != iconPx || b.Dy() != iconPx {
+			scaled := b.Dx() != iconPx || b.Dy() != iconPx
+			if scaled {
 				// keep aspect ratio (thumbnails)
 				s := math.Min(float64(iconPx)/float64(b.Dx()), float64(iconPx)/float64(b.Dy()))
 				w, h := int(float64(b.Dx())*s), int(float64(b.Dy())*s)
 				dst = image.Rect(ix+(iconPx-w)/2, iy+(iconPx-h), ix+(iconPx-w)/2+w, iy+iconPx)
+			}
+			switch {
+			case c.Dim && dst.Dx() > 0 && dst.Dy() > 0:
+				tmp := image.NewRGBA(image.Rect(0, 0, dst.Dx(), dst.Dy()))
+				if scaled {
+					xdrawScale(tmp, tmp.Bounds(), c.Icon)
+				} else {
+					draw.Draw(tmp, tmp.Bounds(), c.Icon, b.Min, draw.Src)
+				}
+				draw.DrawMask(img, dst, tmp, image.Point{}, image.NewUniform(color.Alpha{56}), image.Point{}, draw.Over)
+			case scaled:
 				xdrawScale(img, dst, c.Icon)
-			} else {
+			default:
 				draw.Draw(img, dst, c.Icon, b.Min, draw.Over)
 			}
 		}
@@ -719,6 +732,9 @@ func DrawFolderCells(img *image.RGBA, cells []FolderCell, iconPx int, scale floa
 			}
 			sh := shadowFor(ink)
 			sh.A = 150
+			if c.Dim {
+				ink.A, sh.A = 80, 40
+			}
 			d.Src = image.NewUniform(sh)
 			d.Dot = fixed.Point26_6{X: x + fixed.I(1), Y: y + fixed.I(1)}
 			d.DrawString(ln)
@@ -882,3 +898,42 @@ func shadowFor(c color.NRGBA) color.NRGBA {
 }
 
 func withA(c color.NRGBA, a uint8) color.NRGBA { c.A = a; return c }
+
+// RenderSearchBar draws the Peek search box: a dark pill with the typed
+// text (or a hint) on the left and a note, such as the match count, on the right.
+func RenderSearchBar(w, h int, scale float64, text string, hint bool, note string) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	r := float32(h) / 2
+	fill(img, color.NRGBA{255, 255, 255, 70}, func(z *vector.Rasterizer) { roundRectPath(z, 0, 0, float32(w), float32(h), r, r, false) })
+	fill(img, color.NRGBA{28, 28, 30, 240}, func(z *vector.Rasterizer) {
+		roundRectPath(z, 1, 1, float32(w)-1, float32(h)-1, r-1, r-1, false)
+	})
+	f := labelFace(11 * 96 / 72 * scale)
+	if f == nil {
+		return img
+	}
+	m := f.Metrics()
+	y := (fixed.I(h)-(m.Ascent+m.Descent))/2 + m.Ascent
+	d := &font.Drawer{Dst: img, Face: f}
+	pad := fixed.I(int(18 * scale))
+	noteW := fixed.Int26_6(0)
+	if note != "" {
+		noteW = d.MeasureString(note) + pad
+		d.Src = image.NewUniform(color.NRGBA{255, 255, 255, 140})
+		d.Dot = fixed.Point26_6{X: fixed.I(w) - noteW, Y: y}
+		d.DrawString(note)
+	}
+	ink := color.NRGBA{255, 255, 255, 255}
+	if hint {
+		ink.A = 130
+	}
+	room := fixed.I(w) - pad*2 - noteW
+	rs := []rune(text)
+	for len(rs) > 1 && d.MeasureString(string(rs)) > room {
+		rs = rs[1:] // keep the end of long text in view
+	}
+	d.Src = image.NewUniform(ink)
+	d.Dot = fixed.Point26_6{X: pad, Y: y}
+	d.DrawString(string(rs))
+	return img
+}
